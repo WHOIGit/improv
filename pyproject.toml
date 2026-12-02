@@ -13,7 +13,7 @@ dependencies = [
     "rfc8785>=0.1",
     "httpx",
     "amplify-db-utils @ git+https://github.com/WHOIGit/amplify-db-utils.git@v0.2.0",
-    "amplify-storage-utils @ git+https://github.com/WHOIGit/amplify-storage-utils.git@v1.7.0",
+    "amplify-storage-utils @ git+https://github.com/WHOIGit/amplify-storage-utils.git@v1.8.0",
 ]
 
 [project.optional-dependencies]
@@ -32,7 +32,7 @@ service = [
     "improv[db]",
     # [s3] adds boto3/aiobotocore for the S3-backed object store. Same pinned
     # tag as the base dependency above.
-    "amplify-storage-utils[s3] @ git+https://github.com/WHOIGit/amplify-storage-utils.git@v1.7.0",
+    "amplify-storage-utils[s3] @ git+https://github.com/WHOIGit/amplify-storage-utils.git@v1.8.0",
 ]
 dev = [
     "pytest",
