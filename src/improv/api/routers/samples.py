@@ -1,11 +1,15 @@
-"""Sample endpoints."""
+"""Sample endpoints.
+
+Sample registration and lookup are global (OLTP). A sample's images live in a
+table set, so listing them is scoped: ``/sets/{set_name}/samples/{id}/images``.
+"""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from improv.api.auth import WRITE, require_scope
-from improv.api.deps import get_service
+from improv.api.deps import get_service, get_set_service
 from improv.api.schemas import (
     BatchRegisterResponse,
     ImageResponse,
@@ -16,6 +20,7 @@ from improv.models.image import ImageRecord
 from improv.service import ImageService
 
 router = APIRouter(prefix="/samples", tags=["samples"])
+set_router = APIRouter(prefix="/sets/{set_name}/samples", tags=["samples"])
 
 
 def _to_image_response(record: ImageRecord) -> ImageResponse:
@@ -106,10 +111,10 @@ def get_sample(
     return _sample_response(sample)
 
 
-@router.get("/{sample_id}/images", response_model=list[ImageResponse])
+@set_router.get("/{sample_id}/images", response_model=list[ImageResponse])
 def get_sample_images(
     sample_id: str,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> list[ImageResponse]:
     records = service.get_sample_images(sample_id)
     return [_to_image_response(r) for r in records]

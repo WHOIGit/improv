@@ -18,7 +18,7 @@ from pydantic import BaseModel
 class ImageResponse(BaseModel):
     image_id: str
     instrument: str | None
-    timestamp: datetime
+    timestamp: datetime | None
     year: int | None
     month: int | None
     parent_image_id: str | None = None
@@ -32,7 +32,9 @@ class ImageResponse(BaseModel):
 
 class ImageIngest(BaseModel):
     image_id: str
-    timestamp: datetime
+    # Optional only in table sets that do not partition on year/month;
+    # elsewhere a missing timestamp is rejected with 422.
+    timestamp: datetime | None = None
     instrument: str | None = None
     parent_image_id: str | None = None
     segmentation_run_id: str | None = None
@@ -51,7 +53,7 @@ class ProvenanceResponse(BaseModel):
     image_id: str
     kind: str
     source: str
-    timestamp: datetime
+    timestamp: datetime | None
     data: dict
     instrument: str | None = None
     year: int | None = None
@@ -61,8 +63,10 @@ class ProvenanceResponse(BaseModel):
 class ProvenanceIngest(BaseModel):
     kind: str
     source: str
-    timestamp: datetime
     data: dict
+    # Optional only in table sets that do not partition on year/month;
+    # elsewhere a missing timestamp is rejected with 422.
+    timestamp: datetime | None = None
 
 
 class ProvenanceBatchRecord(BaseModel):
@@ -71,8 +75,10 @@ class ProvenanceBatchRecord(BaseModel):
     image_id: str
     kind: str
     source: str
-    timestamp: datetime
     data: dict
+    # Optional only in table sets that do not partition on year/month;
+    # elsewhere a missing timestamp is rejected with 422.
+    timestamp: datetime | None = None
 
 
 class ProvenanceBatchIngest(BaseModel):

@@ -36,3 +36,6 @@ MANIFEST
 .vscode/
 .claude/
 design-docs/
+
+# Deployment table sets file (copy of table_sets.example.toml)
+table_sets.toml

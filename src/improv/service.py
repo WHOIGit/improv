@@ -21,10 +21,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Iterator, Sequence
 
 from pydantic import BaseModel
 
+from improv.ids import (
+    DEFAULT_PARTITION_BY,
+    resolve_partition_fields,
+    validate_partition_by,
+)
 from improv.plugins import SpatialQueryPlugin
 from improv.store.images import (
     bulk_get_images,
@@ -59,13 +64,28 @@ if TYPE_CHECKING:
 
 
 class ImageService:
+    """Business logic for one table set, plus the shared OLTP database.
+
+    Columnar operations (images, provenance, plugin indexes, image bytes) act
+    on this service's table set: its ``store``, ``parsers``, ``plugins``,
+    ``partition_by`` and ``object_prefix``. OLTP operations (instruments,
+    samples, datasets, ingest tasks, taxonomies) go to the shared ``session``
+    and are the same whichever table set the service was built for.
+
+    ``store`` may be None for a service used only for OLTP operations (the
+    API's global routes); any columnar call on such a service fails.
+    """
+
     def __init__(
         self,
-        store: "ColumnarStore",
+        store: "ColumnarStore | None",
         session: "Session",
         parsers: "list[ImageIdParser] | None" = None,
         plugins: "list[ProvenancePlugin] | None" = None,
         storage: "ObjectStore | None" = None,
+        *,
+        partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
+        object_prefix: str = "",
     ) -> None:
         self._store = store
         self._session = session
@@ -74,6 +94,13 @@ class ImageService:
             p.kind: p for p in (plugins or [])
         }
         self._storage = storage
+        self._partition_by: list[str] = validate_partition_by(partition_by)
+        self._object_prefix = object_prefix
+
+    @property
+    def partition_by(self) -> list[str]:
+        """The partition keys of this service's table set."""
+        return list(self._partition_by)
 
     # ------------------------------------------------------------------
     # Ingest
@@ -81,7 +108,7 @@ class ImageService:
 
     def ingest_images(self, records: "list[ImageRecord]") -> None:
         """Write image records to the columnar store."""
-        write_images(self._store, records, self._parsers)
+        write_images(self._store, records, self._parsers, self._partition_by)
 
     def enrich_envelopes(
         self,
@@ -92,29 +119,20 @@ class ImageService:
         Batch producers that call ``plugin.extract_index_record`` directly need
         the same enrichment that ``ingest_provenance`` applies internally.  Call
         this first so that index records have consistent partition keys.
+
+        Raises ValueError if a record lacks a timestamp or instrument that this
+        table set's partition scheme needs.
         """
-        from datetime import timezone
-
-        from improv.ids import make_partition_keys
-
         enriched = []
         for r in records:
-            ts = r.timestamp
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            keys = make_partition_keys(
-                r.image_id, self._parsers, instrument_hint=r.instrument
+            fields = resolve_partition_fields(
+                r.image_id,
+                r.timestamp,
+                self._parsers,
+                instrument_hint=r.instrument,
+                partition_by=self._partition_by,
             )
-            enriched.append(
-                r.model_copy(
-                    update={
-                        "instrument": keys["instrument"],
-                        "year": ts.year,
-                        "month": ts.month,
-                        "timestamp": ts,
-                    }
-                )
-            )
+            enriched.append(r.model_copy(update=fields))
         return enriched
 
     def ingest_provenance(
@@ -139,7 +157,7 @@ class ImageService:
         """
         enriched = self.enrich_envelopes(records)
 
-        write_provenance(self._store, enriched, self._parsers)
+        write_provenance(self._store, enriched, self._parsers, self._partition_by)
 
         if not write_indexes:
             return
@@ -171,7 +189,9 @@ class ImageService:
         image_id: str,
         instrument: str | None = None,
     ) -> "ImageRecord | None":
-        return get_image(self._store, image_id, self._parsers, instrument)
+        return get_image(
+            self._store, image_id, self._parsers, instrument, self._partition_by
+        )
 
     def get_provenance(
         self,
@@ -181,9 +201,16 @@ class ImageService:
     ) -> "list[ProvenanceEnvelope]":
         if kind is not None:
             return get_provenance_by_kind(
-                self._store, image_id, kind, self._parsers, instrument
+                self._store,
+                image_id,
+                kind,
+                self._parsers,
+                instrument,
+                self._partition_by,
             )
-        return get_provenance(self._store, image_id, self._parsers, instrument)
+        return get_provenance(
+            self._store, image_id, self._parsers, instrument, self._partition_by
+        )
 
     def _spatial_plugin(self) -> "SpatialQueryPlugin | None":
         """Return the first registered plugin advertising the spatial query capability."""
@@ -558,6 +585,38 @@ class ImageService:
         records = self.get_provenance(image_id, kind="blob", instrument=instrument)
         if not records:
             return None
-        # Most recent record is authoritative
-        latest = max(records, key=lambda r: r.timestamp)
+        # Most recent record is authoritative. Timestamps are optional in some
+        # table sets, so order by timestamp when present, then by write time;
+        # epoch seconds avoid comparing naive with tz-aware datetimes.
+        def _recency(r: "ProvenanceEnvelope") -> tuple:
+            return (
+                r.timestamp is not None,
+                r.timestamp.timestamp() if r.timestamp is not None else 0.0,
+                r.written_at.timestamp() if r.written_at is not None else 0.0,
+            )
+
+        latest = max(records, key=_recency)
         return latest.data.get("object_key")
+
+    # ------------------------------------------------------------------
+    # Image bytes
+    # ------------------------------------------------------------------
+
+    def object_key(self, image_id: str) -> str:
+        """Object-store key for an image's bytes in this table set.
+
+        ``object_prefix`` + ``image_id``. Producers that put image bytes
+        directly should use this so the service can find them.
+        """
+        return f"{self._object_prefix}{image_id}"
+
+    def get_image_bytes(self, image_id: str) -> bytes:
+        """Return an image's bytes from the object store.
+
+        Raises:
+            RuntimeError: If no object store is configured.
+            KeyError: If no object exists under ``object_key(image_id)``.
+        """
+        if self._storage is None:
+            raise RuntimeError("Object store not configured on this service instance.")
+        return bytes(self._storage.get(self.object_key(image_id)))

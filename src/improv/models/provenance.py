@@ -15,10 +15,12 @@ class ProvenanceEnvelope(BaseModel):
     image_id: str
     kind: str
     source: str
-    timestamp: datetime
+    # Event time. Optional only in a table set that does not partition on
+    # year/month; the write path rejects a missing timestamp everywhere else.
+    timestamp: datetime | None = None
     data: dict  # stored as JSON string in columnar store; deserialized on read
 
-    # Partition keys — co-partitioned with images table
+    # Partition keys — co-partitioned with images table (same table set scheme)
     instrument: str | None = None
     year: int | None = None
     month: int | None = None

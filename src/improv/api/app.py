@@ -14,16 +14,18 @@ if TYPE_CHECKING:
 def create_app(config: "ImprovConfig") -> FastAPI:
     """Create and configure the FastAPI application.
 
-    Declares the service tables at startup via lifespan — declares, not
+    Declares every table set's tables at startup via lifespan — declares, not
     creates: run ``improv schema sync`` before serving. Publishes the
     long-lived components on ``app.state`` for route dependencies to consume:
 
-      ``app.state.store``            columnar store, shared process-wide
+      ``app.state.table_sets``       name -> LoadedTableSet (config + columnar
+                                     store), one store per table set, shared
+                                     process-wide
       ``app.state.session_factory``  sessionmaker; deps build one Session per request
-      ``app.state.config``           parsers, plugins, object store
+      ``app.state.config``           table set configs, object store, database URL
       ``app.state.verifier``         token verifier
 
-    The columnar store is shared deliberately — VastDBStore opens a fresh
+    Each columnar store is shared deliberately — VastDBStore opens a fresh
     transaction per call, and DuckDBParquetStore holds no cross-call state. The
     SQLAlchemy Session is *not* shared: it is not thread-safe, and every route
     is a sync ``def`` that FastAPI runs in a threadpool.
@@ -32,7 +34,8 @@ def create_app(config: "ImprovConfig") -> FastAPI:
     from sqlalchemy.orm import sessionmaker
 
     from improv.api.auth import StaticTokenVerifier
-    from improv.api.routers import blobs, classification, datasets, images, ingest_tasks, instruments, provenance, samples
+    from improv.api.deps import LoadedTableSet
+    from improv.api.routers import include_routers
     from improv.store.build import build_store
     from improv.store.tables import declare_service_tables, verify_service_tables
 
@@ -40,6 +43,12 @@ def create_app(config: "ImprovConfig") -> FastAPI:
         raise RuntimeError(
             "IMPROV_API_TOKEN is required to serve the REST surface "
             "(set config.api_token). Refusing to start a protected API with no token."
+        )
+
+    if not config.table_sets:
+        raise RuntimeError(
+            "No table sets configured (config.table_sets is empty). Declare at "
+            "least one [sets.<name>] in the IMPROV_TABLE_SETS_FILE file."
         )
 
     if not config.database_url:
@@ -51,7 +60,11 @@ def create_app(config: "ImprovConfig") -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        store = build_store(config)
+        # One columnar store per table set (its own VAST schema / DuckDB root).
+        table_sets = {
+            name: LoadedTableSet(config=ts, store=build_store(ts.db_config))
+            for name, ts in config.table_sets.items()
+        }
 
         # Schema is owned by Alembic (`improv db upgrade`), not by startup:
         # create_all here would leave alembic_version unstamped and let the
@@ -70,16 +83,25 @@ def create_app(config: "ImprovConfig") -> FastAPI:
         # backend offers an atomic create-if-absent (see improv.store.tables).
         # register_table only populates in-process metadata, so it is safe to
         # run in every worker.
-        declare_service_tables(store, config.plugins)
+        for loaded in table_sets.values():
+            declare_service_tables(
+                loaded.store, loaded.config.plugins, loaded.config.partition_by
+            )
 
         # Then check the tables are actually there. Declaring is a local
         # operation and believes whatever it is told, so without this a
         # deployment that skipped `improv schema sync` would serve until the
         # first write and then fail with a backend-level "table not found".
         # This is a read, so it cannot race the way creation did.
-        verify_service_tables(store, config.plugins)
+        for name, loaded in table_sets.items():
+            try:
+                verify_service_tables(
+                    loaded.store, loaded.config.plugins, loaded.config.partition_by
+                )
+            except RuntimeError as exc:
+                raise RuntimeError(f"Table set {name!r}: {exc}") from None
 
-        app.state.store = store
+        app.state.table_sets = table_sets
         app.state.session_factory = sessionmaker(bind=engine)
         app.state.config = config
         try:
@@ -107,13 +129,6 @@ def create_app(config: "ImprovConfig") -> FastAPI:
         """
         return {"status": "ok"}
 
-    app.include_router(images.router)
-    app.include_router(provenance.router)
-    app.include_router(instruments.router)
-    app.include_router(samples.router)
-    app.include_router(blobs.router)
-    app.include_router(datasets.router)
-    app.include_router(ingest_tasks.router)
-    app.include_router(classification.router)
+    include_routers(app)
 
     return app

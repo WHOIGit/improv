@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from improv.api.auth import READ, WRITE, require_scope
-from improv.api.deps import get_service
+from improv.api.deps import get_service, get_set_service
 from improv.api.schemas import (
     DecodedClassificationResponse,
     DecodeRequest,
@@ -20,7 +20,11 @@ from improv.api.schemas import (
 )
 from improv.service import ImageService
 
+# Global (OLTP-only): taxonomy registration/lookup and stateless decode.
 router = APIRouter(tags=["classification"])
+
+# Table-set scoped: decoded read of an image's classification provenance.
+set_router = APIRouter(prefix="/sets/{set_name}", tags=["classification"])
 
 
 def _taxonomy_response(tax) -> TaxonomyResponse:
@@ -142,7 +146,7 @@ def decode(
     )
 
 
-@router.get(
+@set_router.get(
     "/images/{image_id}/classification",
     response_model=list[DecodedClassificationResponse],
 )
@@ -150,7 +154,7 @@ def get_decoded_classification(
     image_id: str,
     kind: str,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> list[DecodedClassificationResponse]:
     """Read an image's classification-kind provenance, decoded.
 

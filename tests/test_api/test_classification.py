@@ -19,11 +19,11 @@ def _register(client, model_version, class_names):
 
 def _ingest_classification(client, model_version, scores, winner_index):
     client.post(
-        "/images/ingest",
+        "/sets/main/images/ingest",
         json=[{"image_id": IMAGE_ID, "timestamp": TS.isoformat(), "instrument": "ALPHA"}],
     )
     return client.post(
-        f"/images/{IMAGE_ID}/provenance?instrument=ALPHA",
+        f"/sets/main/images/{IMAGE_ID}/provenance?instrument=ALPHA",
         json={
             "kind": CLASSIFIER,
             "source": "test-classifier",
@@ -128,7 +128,7 @@ def test_decoded_classification_read(client):
     _ingest_classification(client, "v4", [0.1, 0.7, 0.2], winner_index=1)
 
     resp = client.get(
-        f"/images/{IMAGE_ID}/classification?kind={CLASSIFIER}&instrument=ALPHA"
+        f"/sets/main/images/{IMAGE_ID}/classification?kind={CLASSIFIER}&instrument=ALPHA"
     )
     assert resp.status_code == 200
     records = resp.json()
@@ -144,13 +144,13 @@ def test_decoded_read_uses_records_own_version(client):
     _register(client, "v2", ["Chaetoceros", "Ceratium"])  # reversed order
 
     client.post(
-        "/images/ingest",
+        "/sets/main/images/ingest",
         json=[{"image_id": IMAGE_ID, "timestamp": TS.isoformat(), "instrument": "ALPHA"}],
     )
     # winner_index=0 under each version → different names because orderings differ.
     for mv in ("v1", "v2"):
         client.post(
-            f"/images/{IMAGE_ID}/provenance?instrument=ALPHA",
+            f"/sets/main/images/{IMAGE_ID}/provenance?instrument=ALPHA",
             json={
                 "kind": CLASSIFIER,
                 "source": "test",
@@ -166,7 +166,7 @@ def test_decoded_read_uses_records_own_version(client):
         )
 
     records = client.get(
-        f"/images/{IMAGE_ID}/classification?kind={CLASSIFIER}&instrument=ALPHA"
+        f"/sets/main/images/{IMAGE_ID}/classification?kind={CLASSIFIER}&instrument=ALPHA"
     ).json()
     winners = {r["winner"] for r in records}
     # v1[0]=Ceratium, v2[0]=Chaetoceros — proves per-record decoding, not latest.

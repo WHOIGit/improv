@@ -12,10 +12,15 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 from improv.hashing import canonical_data_hash
-from improv.ids import ImageIdParser, make_partition_keys
+from improv.ids import (
+    DEFAULT_PARTITION_BY,
+    ImageIdParser,
+    make_partition_keys,
+    resolve_partition_fields,
+)
 from improv.models.provenance import ProvenanceEnvelope
 
 # Columns that define provenance-row identity for idempotent read-time dedup.
@@ -28,27 +33,22 @@ if TYPE_CHECKING:
     from amplify_db_utils import ColumnarStore
 
 
-def _as_utc(ts: datetime) -> datetime:
-    if ts.tzinfo is None:
-        return ts.replace(tzinfo=timezone.utc)
-    return ts
-
-
-def _enrich(record: dict, parsers: list[ImageIdParser]) -> dict:
-    """Populate instrument, year, month partition keys."""
+def _enrich(
+    record: dict,
+    parsers: list[ImageIdParser],
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
+) -> dict:
+    """Populate timestamp, instrument, year, month (see ids.resolve_partition_fields)."""
     r = dict(record)
-    ts = r["timestamp"]
-    if isinstance(ts, str):
-        ts = datetime.fromisoformat(ts)
-    ts = _as_utc(ts)
-    r["timestamp"] = ts
-
-    keys = make_partition_keys(
-        r["image_id"], parsers, instrument_hint=r.get("instrument")
+    r.update(
+        resolve_partition_fields(
+            r["image_id"],
+            r.get("timestamp"),
+            parsers,
+            instrument_hint=r.get("instrument"),
+            partition_by=partition_by,
+        )
     )
-    r["instrument"] = keys["instrument"]
-    r["year"] = ts.year
-    r["month"] = ts.month
     # db-utils auto-serializes dict→JSON for large_utf8 columns on write,
     # but model_dump() may already have a dict here — leave it as-is.
     return r
@@ -86,6 +86,7 @@ def write_provenance(
     store: "ColumnarStore",
     records: list[ProvenanceEnvelope],
     parsers: list[ImageIdParser],
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
 ) -> None:
     """Append provenance records to the columnar store.
 
@@ -94,7 +95,7 @@ def write_provenance(
     read time via the (image_id, kind, source, data_hash) identity key.
     """
     now = datetime.now(timezone.utc)
-    dicts = [_enrich(r.model_dump(), parsers) for r in records]
+    dicts = [_enrich(r.model_dump(), parsers, partition_by) for r in records]
     for d in dicts:
         d["data_hash"] = canonical_data_hash(d["data"])
         d["written_at"] = now
@@ -106,9 +107,10 @@ def get_provenance(
     image_id: str,
     parsers: list[ImageIdParser],
     instrument_hint: str | None = None,
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
 ) -> list[ProvenanceEnvelope]:
     """Return all provenance records for an image."""
-    keys = make_partition_keys(image_id, parsers, instrument_hint)
+    keys = make_partition_keys(image_id, parsers, instrument_hint, partition_by)
     filters: dict = {"image_id": image_id, **keys}
     rows = _dedup_identity(list(store.read("provenance", filters=filters)))
     return [_row_to_envelope(row) for row in rows]
@@ -120,9 +122,10 @@ def get_provenance_by_kind(
     kind: str,
     parsers: list[ImageIdParser],
     instrument_hint: str | None = None,
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
 ) -> list[ProvenanceEnvelope]:
     """Return provenance records of a specific kind for an image."""
-    keys = make_partition_keys(image_id, parsers, instrument_hint)
+    keys = make_partition_keys(image_id, parsers, instrument_hint, partition_by)
     filters: dict = {"image_id": image_id, "kind": kind, **keys}
     rows = _dedup_identity(list(store.read("provenance", filters=filters)))
     return [_row_to_envelope(row) for row in rows]
