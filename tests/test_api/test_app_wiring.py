@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from improv.api.app import create_app
 from improv.api.deps import get_service
-from improv.config import ImprovConfig
+from improv.config import ImprovConfig, TableSetConfig
 from improv.oltp.models import Base
 from improv.plugins.blob import BlobPlugin
 from improv.plugins.geolocation import GeoLocationPlugin
@@ -31,12 +31,25 @@ from improv.store.tables import create_service_tables
 
 @pytest.fixture
 def unprovisioned(tmp_path):
-    """Config whose columnar store exists but has never been synced."""
+    """Config whose columnar stores exist but have never been synced.
+
+    Two table sets with different partition schemes, as a real deployment
+    would have (e.g. IFCB and an archive collection with no dates).
+    """
     return ImprovConfig(
-        db_config=DuckDBParquetConfig(root=str(tmp_path / "store")),
+        table_sets={
+            "main": TableSetConfig(
+                name="main",
+                db_config=DuckDBParquetConfig(root=str(tmp_path / "store")),
+                plugins=[GeoLocationPlugin(), SampleContextPlugin()],
+            ),
+            "archive": TableSetConfig(
+                name="archive",
+                db_config=DuckDBParquetConfig(root=str(tmp_path / "archive")),
+                partition_by=["instrument"],
+            ),
+        },
         database_url=f"sqlite:///{tmp_path / 'oltp.db'}",
-        parsers=[],
-        plugins=[GeoLocationPlugin(), SampleContextPlugin()],
         api_token="boot-token",
     )
 
@@ -49,12 +62,13 @@ def config(unprovisioned):
     first — exactly as the compose `schema-sync` one-shot guarantees in
     production.
     """
-    create_service_tables(build_store(unprovisioned), unprovisioned.plugins)
+    for ts in unprovisioned.table_sets.values():
+        create_service_tables(build_store(ts.db_config), ts.plugins, ts.partition_by)
     return unprovisioned
 
 
-def _registry_path(config) -> Path:
-    return Path(config.db_config.root) / "_registry" / "tables.json"
+def _registry_path(config, name: str = "main") -> Path:
+    return Path(config.table_sets[name].db_config.root) / "_registry" / "tables.json"
 
 
 # --- lifespan --------------------------------------------------------------
@@ -66,13 +80,15 @@ def test_lifespan_declares_tables_and_state(config):
         assert app.state.session_factory is not None
         assert app.state.config is config
 
-        store = app.state.store
-        # get_schema raises KeyError for a table that was never declared.
-        expected = ["images", "provenance"] + [
-            p.index_table for p in config.plugins if p.index_table
-        ]
-        for table in expected:
-            assert store.get_schema(table) is not None
+        assert set(app.state.table_sets) == {"main", "archive"}
+        for name, ts in config.table_sets.items():
+            store = app.state.table_sets[name].store
+            # get_schema raises KeyError for a table that was never declared.
+            expected = ["images", "provenance"] + [
+                p.index_table for p in ts.plugins if p.index_table
+            ]
+            for table in expected:
+                assert store.get_schema(table) is not None
 
 
 def test_lifespan_creates_nothing(config):
@@ -90,13 +106,14 @@ def test_lifespan_creates_nothing(config):
     leaves the bytes untouched. If this fails, startup has regressed to
     calling create_table and the race is back.
     """
-    before = _registry_path(config).read_bytes()
+    before = {name: _registry_path(config, name).read_bytes() for name in config.table_sets}
 
     app = create_app(config)
     with TestClient(app):
         pass
 
-    assert _registry_path(config).read_bytes() == before, (
+    after = {name: _registry_path(config, name).read_bytes() for name in config.table_sets}
+    assert after == before, (
         "service startup rewrote the columnar schema registry — startup must "
         "declare tables (register_table), never create them"
     )
@@ -117,12 +134,13 @@ def test_lifespan_refuses_to_start_when_tables_are_missing(unprovisioned):
 
 
 def test_lifespan_refuses_to_start_when_a_plugin_index_is_missing(config):
-    """The realistic case: a plugin was added to IMPROV_PLUGINS without re-syncing."""
-    config.plugins = list(config.plugins) + [BlobPlugin(), IFCBFeaturesPlugin()]
+    """The realistic case: a plugin was added to a table set without re-syncing."""
+    ts = config.table_sets["main"]
+    ts.plugins = list(ts.plugins) + [BlobPlugin(), IFCBFeaturesPlugin()]
 
     app = create_app(config)
 
-    with pytest.raises(RuntimeError, match="ifcb_features_index"):
+    with pytest.raises(RuntimeError, match="'main'.*ifcb_features_index"):
         with TestClient(app):
             pass
 
@@ -154,10 +172,10 @@ def test_healthz_is_open_and_shallow(config):
 def _session_probe_app(engine):
     """Minimal app exposing the Session identity that get_service handed out."""
     app = FastAPI()
-    app.state.store = None
+    app.state.table_sets = {}
     app.state.session_factory = sessionmaker(bind=engine)
     app.state.config = ImprovConfig(
-        db_config=DuckDBParquetConfig(root="/unused"),
+        table_sets={},
         database_url="sqlite:///:memory:",
     )
 

@@ -13,13 +13,13 @@ TS = datetime(2024, 1, 15, 12, 0, tzinfo=timezone.utc)
 
 def ingest_image(client, image_id: str, ts: datetime = TS):
     return client.post(
-        "/images/ingest",
+        "/sets/main/images/ingest",
         json=[{"image_id": image_id, "timestamp": ts.isoformat(), "instrument": "ALPHA"}],
     )
 
 
 def test_get_image_metadata_not_found(client):
-    resp = client.get("/images/ALPHA_20240115T120000_999/metadata?instrument=ALPHA")
+    resp = client.get("/sets/main/images/ALPHA_20240115T120000_999/metadata?instrument=ALPHA")
     assert resp.status_code == 404
 
 
@@ -29,7 +29,7 @@ def test_ingest_and_get_image_metadata(client):
     assert resp.status_code == 201
     assert resp.json()["ingested"] == 1
 
-    resp = client.get(f"/images/{image_id}/metadata")
+    resp = client.get(f"/sets/main/images/{image_id}/metadata")
     assert resp.status_code == 200
     data = resp.json()
     assert data["image_id"] == image_id
@@ -41,7 +41,7 @@ def test_search_images_time_range(client):
     ingest_image(client, "ALPHA_20240215T120000_002", datetime(2024, 2, 15, 12, 0, tzinfo=timezone.utc))
 
     resp = client.get(
-        "/images/search",
+        "/sets/main/images/search",
         params={
             "instrument": "ALPHA",
             "time_start": "2024-01-01T00:00:00Z",
@@ -55,5 +55,5 @@ def test_search_images_time_range(client):
 
 
 def test_search_images_missing_params(client):
-    resp = client.get("/images/search", params={"instrument": "ALPHA"})
+    resp = client.get("/sets/main/images/search", params={"instrument": "ALPHA"})
     assert resp.status_code == 400

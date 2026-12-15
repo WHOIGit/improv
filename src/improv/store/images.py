@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Iterator, Sequence
 
 import pyarrow as pa
 
-from improv.ids import ImageIdParser, make_partition_keys
+from improv.ids import (
+    DEFAULT_PARTITION_BY,
+    ImageIdParser,
+    make_partition_keys,
+    resolve_partition_fields,
+)
 from improv.models.image import ImageRecord
 
 if TYPE_CHECKING:
@@ -20,25 +25,28 @@ def _as_utc(ts: datetime) -> datetime:
     return ts
 
 
-def _enrich(record: dict, parsers: list[ImageIdParser]) -> dict:
-    """Populate instrument, year, month partition keys in a record dict.
+def _enrich(
+    record: dict,
+    parsers: list[ImageIdParser],
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
+) -> dict:
+    """Populate timestamp, instrument, year, month in a record dict.
 
     instrument comes from the parser (or existing value as hint fallback).
-    year/month always come from the record's own timestamp — the canonical source.
+    year/month always come from the record's own timestamp — the canonical
+    source — and are None when the record has no timestamp (allowed only when
+    *partition_by* has no year/month; see ids.resolve_partition_fields).
     """
     r = dict(record)
-    ts = r["timestamp"]
-    if isinstance(ts, str):
-        ts = datetime.fromisoformat(ts)
-    ts = _as_utc(ts)
-    r["timestamp"] = ts
-
-    keys = make_partition_keys(
-        r["image_id"], parsers, instrument_hint=r.get("instrument")
+    r.update(
+        resolve_partition_fields(
+            r["image_id"],
+            r.get("timestamp"),
+            parsers,
+            instrument_hint=r.get("instrument"),
+            partition_by=partition_by,
+        )
     )
-    r["instrument"] = keys["instrument"]
-    r["year"] = ts.year
-    r["month"] = ts.month
     return r
 
 
@@ -46,12 +54,14 @@ def write_images(
     store: "ColumnarStore",
     records: list[ImageRecord],
     parsers: list[ImageIdParser],
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
 ) -> None:
     """Write image records to the columnar store.
 
     Enriches each record with partition key fields before writing.
+    *partition_by* must match the scheme the ``images`` table was created with.
     """
-    dicts = [_enrich(r.model_dump(), parsers) for r in records]
+    dicts = [_enrich(r.model_dump(), parsers, partition_by) for r in records]
     store.write("images", dicts)
 
 
@@ -60,13 +70,15 @@ def get_image(
     image_id: str,
     parsers: list[ImageIdParser],
     instrument_hint: str | None = None,
+    partition_by: Sequence[str] = DEFAULT_PARTITION_BY,
 ) -> ImageRecord | None:
     """Retrieve a single image record by ID.
 
-    Uses parsers to derive partition keys for efficient lookup. Falls back to
-    instrument_hint (scans all of that instrument's partitions).
+    Uses parsers to derive the partition keys in *partition_by* for an
+    efficient lookup. Falls back to instrument_hint (scans all of that
+    instrument's partitions), or to no partition filter at all.
     """
-    keys = make_partition_keys(image_id, parsers, instrument_hint)
+    keys = make_partition_keys(image_id, parsers, instrument_hint, partition_by)
     filters: dict = {"image_id": image_id, **keys}
     for row in store.read("images", filters=filters):
         return ImageRecord(**row)

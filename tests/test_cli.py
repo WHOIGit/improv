@@ -13,17 +13,34 @@ from click.testing import CliRunner
 from improv.cli import cli
 
 
+def _write_sets(path, text):
+    path.write_text(text)
+
+
+SETS = (
+    '[sets.main]\n'
+    'plugins = ["geolocation", "sample_context", "blob"]\n'
+    '[sets.archive]\n'
+    'partition_by = ["instrument"]\n'
+    'plugins = ["sample_context"]\n'
+)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """A minimal duckdb-backed environment, as .env would supply."""
+    """A minimal duckdb-backed environment, as .env would supply.
+
+    Returns the ``main`` table set's root (IMPROV_DB_ROOT/main).
+    """
     root = tmp_path / "store"
+    sets = tmp_path / "table_sets.toml"
+    _write_sets(sets, SETS)
     monkeypatch.setenv("IMPROV_DB_BACKEND", "duckdb")
     monkeypatch.setenv("IMPROV_DB_ROOT", str(root))
-    monkeypatch.setenv("IMPROV_PLUGINS", "geolocation,sample_context,blob")
-    monkeypatch.delenv("IMPROV_PARSERS", raising=False)
+    monkeypatch.setenv("IMPROV_TABLE_SETS_FILE", str(sets))
     monkeypatch.delenv("IMPROV_OBJECT_BUCKET", raising=False)
     monkeypatch.delenv("IMPROV_STORAGE_PATH", raising=False)
-    return root
+    return root / "main"
 
 
 def _sync() -> object:
@@ -70,9 +87,25 @@ def test_sync_reports_a_config_error_without_a_traceback(env, monkeypatch):
     assert "Traceback" not in result.output
 
 
-def test_sync_rejects_an_unknown_plugin_name(env, monkeypatch):
+def test_sync_creates_every_table_set_with_its_own_scheme(env):
+    """Each set gets its own root, and its tables use its partition scheme."""
+    import json
+
+    result = _sync()
+    assert result.exit_code == 0, result.output
+    assert "[main] partition_by=['instrument', 'year', 'month']" in result.output
+    assert "[archive] partition_by=['instrument']" in result.output
+
+    archive = json.loads((env.parent / "archive" / "_registry" / "tables.json").read_text())
+    assert set(archive) >= {"images", "provenance", "sample_index"}
+    assert "geolocation_index" not in archive
+    main = json.loads((env / "_registry" / "tables.json").read_text())
+    assert "geolocation_index" in main
+
+
+def test_sync_rejects_an_unknown_plugin_name(env, monkeypatch, tmp_path):
     """Matches load_config's contract: an unknown plugin fails loudly."""
-    monkeypatch.setenv("IMPROV_PLUGINS", "geolocation,nonexistent")
+    _write_sets(tmp_path / "table_sets.toml", '[sets.main]\nplugins = ["geolocation", "nonexistent"]\n')
 
     result = _sync()
 

@@ -1,11 +1,11 @@
-"""Provenance endpoints."""
+"""Provenance endpoints, scoped to one table set (``/sets/{set_name}/images/...``)."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from improv.api.auth import WRITE, require_scope
-from improv.api.deps import get_service
+from improv.api.deps import get_set_service
 from improv.api.schemas import (
     ProvenanceBatchIngest,
     ProvenanceIngest,
@@ -14,7 +14,7 @@ from improv.api.schemas import (
 from improv.models.provenance import ProvenanceEnvelope
 from improv.service import ImageService
 
-router = APIRouter(tags=["provenance"])
+router = APIRouter(prefix="/sets/{set_name}", tags=["provenance"])
 
 
 def _to_response(env: ProvenanceEnvelope) -> ProvenanceResponse:
@@ -39,7 +39,7 @@ def _to_response(env: ProvenanceEnvelope) -> ProvenanceResponse:
 def ingest_provenance_batch(
     body: ProvenanceBatchIngest,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> dict:
     envelopes = [
         ProvenanceEnvelope(
@@ -84,7 +84,7 @@ def get_provenance_by_kind(
     image_id: str,
     kind: str,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> list[ProvenanceResponse]:
     records = service.get_provenance(image_id, kind=kind, instrument=instrument)
     return [_to_response(r) for r in records]
@@ -97,7 +97,7 @@ def get_provenance_by_kind(
 def get_provenance(
     image_id: str,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> list[ProvenanceResponse]:
     records = service.get_provenance(image_id, instrument=instrument)
     return [_to_response(r) for r in records]
@@ -112,7 +112,7 @@ def ingest_provenance(
     image_id: str,
     body: ProvenanceIngest,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> dict:
     envelope = ProvenanceEnvelope(
         image_id=image_id,

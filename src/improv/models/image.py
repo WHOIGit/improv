@@ -8,11 +8,16 @@ from pydantic import BaseModel
 
 
 class ImageRecord(BaseModel):
-    # Envelope — required for all image types
+    # Envelope
     image_id: str
-    timestamp: datetime
+    # Acquisition time. Optional only in a table set that does not partition
+    # on year/month (e.g. archive data with no capture dates); the write path
+    # rejects a missing timestamp everywhere else (see ids.resolve_partition_fields).
+    timestamp: datetime | None = None
 
-    # Partition keys — required by DuckDB backend; nullable for VAST DB
+    # Partition keys — filled at write from the ID parser / hint and the
+    # timestamp. Which of them a table set actually partitions on is set per
+    # table set; the others are ordinary nullable columns.
     instrument: str | None = None
     year: int | None = None
     month: int | None = None

@@ -26,7 +26,7 @@ class S3ObjectStore(BucketStore):
 
     The object-store contract the routes rely on is the filesystem one:
     ``storage.fs.FilesystemStore.get`` translates a missing file into
-    ``KeyError``, and both ``/images/{image_id}`` and ``/images/{image_id}/blob``
+    ``KeyError``, and both ``/sets/{set_name}/images/{image_id}`` and its ``/blob``
     catch ``KeyError`` to return 404. Raw ``BucketStore`` lets botocore's
     ``ClientError`` escape, which would surface as a 500 instead.
     """

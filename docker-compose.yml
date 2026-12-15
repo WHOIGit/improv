@@ -20,6 +20,17 @@ x-improv-image: &improv-image
       UID: "${IMPROV_UID:-1000}"
       GID: "${IMPROV_GID:-1000}"
 
+# The table sets file (IMPROV_TABLE_SETS_FILE in .env). Read-only, and
+# create_host_path: false so a missing ./table_sets.toml fails `up` instead of
+# Docker silently creating an empty directory in its place.
+x-table-sets-mount: &table-sets-mount
+  type: bind
+  source: ./table_sets.toml
+  target: /etc/improv/table_sets.toml
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   db:
     image: postgres:16
@@ -60,7 +71,7 @@ services:
   # client-side check before an unconditional create RPC. One process, once.
   #
   # Idempotent: a second `up` re-runs it and it exits 0 with nothing to do.
-  # Re-run it after adding a plugin to IMPROV_PLUGINS — a `docker compose up`
+  # Re-run it after adding a table set or a plugin — a `docker compose up`
   # does this for you, but `docker compose restart api` does not. If you skip
   # it, api refuses to start and names the missing tables rather than failing
   # later on the first write.
@@ -74,6 +85,8 @@ services:
     <<: *improv-image
     env_file: .env
     command: ["improv", "schema", "sync"]
+    volumes:
+      - *table-sets-mount
     restart: "no"
 
   api:
@@ -88,6 +101,15 @@ services:
     # Host-only. The reverse proxy on the host connects here; nothing else can.
     ports:
       - "127.0.0.1:8000:8000"
+    volumes:
+      - *table-sets-mount
+      # Uncomment for the filesystem object store instead of VAST S3. The path
+      # must be writable by UID:GID above.
+      # - /mnt/vast/improv-objects:/data/objects
+      #
+      # Uncomment if the VAST endpoints use an internally-signed certificate. Set
+      # SSL_CERT_FILE and REQUESTS_CA_BUNDLE in .env to the container path.
+      # - /etc/ssl/certs/example-internal-ca.crt:/etc/ssl/certs/example-internal-ca.crt:ro
     # uvicorn's supervisor reaps its own workers, but init gives a real PID 1 to
     # reap anything else, and the grace period lets in-flight requests drain.
     init: true
@@ -95,16 +117,6 @@ services:
     # Healthcheck and command come from the image. Worker count is WEB_CONCURRENCY
     # and the proxy allowlist is FORWARDED_ALLOW_IPS — both set in .env, so
     # neither needs a command override here.
-
-    # Uncomment for the filesystem object store instead of VAST S3. The path must
-    # be writable by UID:GID above.
-    # volumes:
-    #   - /mnt/vast/improv-objects:/data/objects
-
-    # Uncomment if the VAST endpoints use an internally-signed certificate. Set
-    # SSL_CERT_FILE and REQUESTS_CA_BUNDLE in .env to the container path.
-    # volumes:
-    #   - /etc/ssl/certs/example-internal-ca.crt:/etc/ssl/certs/example-internal-ca.crt:ro
 
 volumes:
   pgdata:

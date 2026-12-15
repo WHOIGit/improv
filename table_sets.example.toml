@@ -1,0 +1,41 @@
+# improv table sets. Copy to table_sets.toml and edit:
+#
+#   cp table_sets.example.toml table_sets.toml
+#
+# Each [sets.<name>] is one instrument class with its own tables: its own VAST
+# DB schema (or DuckDB root) holding `images`, `provenance` and its plugins'
+# index tables. Its columnar API lives under /sets/<name>/...
+#
+# Names must match [a-z][a-z0-9_]* — they appear in URLs, schema names and
+# folder names.
+#
+# Keys (all optional):
+#   partition_by   any subset of ["instrument", "year", "month"]
+#                  (default: all three). Fixed once the tables exist.
+#                  A set without year/month accepts records with no timestamp.
+#   parsers        image ID parsers, tried in order: ifcb
+#   plugins        geolocation, sample_context, blob, machine_classification,
+#                  ifcb_features, ifcb_cnn_classification
+#                  (machine_classification is the generic base that
+#                  ifcb_cnn_classification specializes; listing both would
+#                  create an unused index table)
+#   vastdb_schema  VAST DB schema for this set   (default: the set name)
+#   duckdb_root    DuckDB root for this set      (default: IMPROV_DB_ROOT/<name>)
+#   object_prefix  prefix for this set's image-byte keys in the object store
+#                  (default: "", i.e. the bare image_id)
+#
+# Run `improv schema sync` after adding a set or a plugin.
+
+# What IFCB ingest constructs (ifcb-ingest ingest.py, validate.py).
+[sets.ifcb]
+partition_by = ["instrument", "year", "month"]
+parsers = ["ifcb"]
+plugins = ["geolocation", "sample_context", "blob", "ifcb_features", "ifcb_cnn_classification"]
+
+# Example: a collection with no capture dates, organized by instrument only.
+# Records may omit `timestamp`; reads need the `instrument` query parameter
+# because no parser recognizes its IDs.
+#
+# [sets.archive]
+# partition_by = ["instrument"]
+# plugins = ["sample_context"]

@@ -28,7 +28,7 @@ def setup_sample(client):
         session.close()
 
     client.post(
-        "/images/ingest",
+        "/sets/main/images/ingest",
         json=[{"image_id": IMAGE_ID, "timestamp": TS.isoformat(), "instrument": "ALPHA"}],
     )
 
@@ -49,7 +49,7 @@ def test_get_sample(client):
 
 def test_get_sample_images(client):
     setup_sample(client)
-    resp = client.get("/samples/SAMPLE_001/images")
+    resp = client.get("/sets/main/samples/SAMPLE_001/images")
     assert resp.status_code == 200
     images = resp.json()
     ids = [img["image_id"] for img in images]

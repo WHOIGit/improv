@@ -1,0 +1,57 @@
+Each instrument class gets its own schema or root, 
+with the same table names inside and its own partition scheme.
+
+VAST: bucket.schema.table, and one VastDBStore is bound to one schema.
+DuckDB: one root folder per store, each with its own _registry/tables.json.
+
+What is shared vs per set
+Shared: the API, Postgres, the S3 bucket, auth, code and plugins.
+Per set: VAST schema or DuckDB root, partition scheme, plugin index tables, 
+        ID parser, and optional sort keys or projections.
+
+Example of improv serving different kinds of data:
+
+                         Clients
+   IFCB dashboard   Stingray dashboard   Sibert tools   Annotation tool
+          │                │                   │               │
+          └────────────────┴─────────┬─────────┴───────────────┘
+                                     ▼
+                          ┌─────────────────────┐
+                          │    improv REST API  │
+                          └──────────┬──────────┘
+                                     ▼
+                ┌───────────────────────────────────────────┐
+                │ Router: image_id → ID parser → table set   │
+                │  D2024…_IFCB107_00001        → ifcb        │
+                │  Basler_…Z_000042            → stingray    │
+                │  (no match) + instrument hint → sibert     │
+                └─────┬─────────────────┬─────────────────┬──┘
+                      ▼                 ▼                 ▼
+   ┌──────────────────────┐ ┌──────────────────────┐ ┌──────────────────────┐
+   │ Table set: ifcb      │ │ Table set: stingray  │ │ Table set: sibert    │
+   │ VAST: bucket.ifcb    │ │ VAST: bucket.stingray│ │ VAST: bucket.sibert  │
+   │ DuckDB: …/ifcb/      │ │ DuckDB: …/stingray/  │ │ DuckDB: …/sibert/    │
+   │                      │ │                      │ │                      │
+   │ Partition:           │ │ Partition:           │ │ Partition:           │
+   │ instrument/year/month│ │ camera/year/month    │ │ instrument/site      │
+   │                      │ │ (from video start)   │ │ (no dates)           │
+   │ Tables:              │ │ Tables:              │ │ Tables:              │
+   │ • images             │ │ • images             │ │ • images             │
+   │ • provenance         │ │ • provenance         │ │ • provenance         │
+   │ • sample_index       │ │ • stingray_frame_idx │ │ • sample_index       │
+   │ • ifcb_features_idx  │ │ • video_index        │ │ • annotation_idx     │
+   │ • ifcb_cnn_class_idx │ │ • geolocation_idx    │ │                      │
+   │ • geolocation_idx    │ │                      │ │                      │
+   └──────────┬───────────┘ └──────────┬───────────┘ └──────────┬───────────┘
+              │                        │                        │
+              ▼                        ▼                        ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ Object store (VAST S3): one bucket, prefix per set                   │
+   │   ifcb/{image_id}.png   stingray/{image_id}.png   sibert/{image_id}  │
+   │                         (miss → byte resolver → AVI)                 │
+   └──────────────────────────────────────────────────────────────────────┘
+
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ Postgres (shared): instruments, samples, datasets, ingest tasks,     │
+   │ classifier taxonomy, + NEW table-set registry (instrument → set)     │
+   └──────────────────────────────────────────────────────────────────────┘

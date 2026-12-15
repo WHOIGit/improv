@@ -1,9 +1,9 @@
-"""Image endpoints.
+"""Image endpoints, scoped to one table set.
 
-GET  /images/{image_id}           → image bytes from object store
-GET  /images/{image_id}/metadata  → image record JSON
-GET  /images/search               → query images by time/geo/collection
-POST /images/ingest               → register image records
+GET  /sets/{set_name}/images/{image_id}           → image bytes from object store
+GET  /sets/{set_name}/images/{image_id}/metadata  → image record JSON
+GET  /sets/{set_name}/images/search               → query images by time/geo/collection
+POST /sets/{set_name}/images/ingest               → register image records
 """
 
 from __future__ import annotations
@@ -14,12 +14,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 
 from improv.api.auth import WRITE, require_scope
-from improv.api.deps import get_service
+from improv.api.deps import get_set_service
 from improv.api.schemas import ImageIngest, ImageResponse
 from improv.models.image import ImageRecord
 from improv.service import ImageService
 
-router = APIRouter(prefix="/images", tags=["images"])
+router = APIRouter(prefix="/sets/{set_name}/images", tags=["images"])
 
 
 def _to_response(record: ImageRecord) -> ImageResponse:
@@ -39,7 +39,7 @@ def search_images(
     lon_min: float | None = None,
     lon_max: float | None = None,
     collection: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> list[ImageResponse]:
     if collection is not None:
         return [
@@ -73,12 +73,17 @@ def search_images(
 )
 def ingest_images(
     body: list[ImageIngest] | ImageIngest,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> dict:
     if isinstance(body, ImageIngest):
         body = [body]
     records = [ImageRecord(**item.model_dump()) for item in body]
-    service.ingest_images(records)
+    try:
+        service.ingest_images(records)
+    except ValueError as exc:
+        # A record this table set cannot partition: missing timestamp or
+        # instrument that its partition scheme needs.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ingested": len(records)}
 
 
@@ -89,7 +94,7 @@ def ingest_images(
 def get_image_metadata(
     image_id: str,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> ImageResponse:
     record = service.get_image(image_id, instrument=instrument)
     if record is None:
@@ -100,21 +105,17 @@ def get_image_metadata(
 @router.get("/{image_id}")
 def get_image_data(
     image_id: str,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> Response:
-    """Return the image bytes from the object store."""
-    if service._storage is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Object store not configured on this service instance.",
-        )
-
+    """Return the image bytes from the object store (key: the set's object_prefix + image_id)."""
     try:
-        data = service._storage.get(image_id)
+        data = service.get_image_bytes(image_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError:
         raise HTTPException(
             status_code=404,
             detail=f"Image data for {image_id!r} not found in object store.",
         )
 
-    return Response(content=bytes(data), media_type="application/octet-stream")
+    return Response(content=data, media_type="application/octet-stream")

@@ -1,4 +1,4 @@
-"""load_config() and the plugin/parser registries.
+"""load_config(), the table sets file, and the plugin/parser registries.
 
 A plugin that is configured but never instantiated fails silently — its index
 table is not registered and its provenance kind is not indexed, which surfaces
@@ -16,6 +16,7 @@ from improv.config import (
     build_parsers,
     build_plugins,
     load_config,
+    load_table_sets,
 )
 
 
@@ -27,6 +28,20 @@ def clean_env(monkeypatch):
     for key in list(os.environ):
         if key.startswith("IMPROV_"):
             monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture
+def sets_file(tmp_path, monkeypatch):
+    """Write a table sets file, point IMPROV_TABLE_SETS_FILE at it, return a writer."""
+    path = tmp_path / "table_sets.toml"
+
+    def write(text: str):
+        path.write_text(text)
+        monkeypatch.setenv("IMPROV_TABLE_SETS_FILE", str(path))
+        return path
+
+    write('[sets.main]\nplugins = ["geolocation"]\n')
+    return write
 
 
 # --- registries ------------------------------------------------------------
@@ -51,12 +66,12 @@ def test_registered_plugin_kinds_are_unique():
 
 
 def test_unknown_plugin_name_raises():
-    with pytest.raises(RuntimeError, match="IMPROV_PLUGINS"):
+    with pytest.raises(RuntimeError, match="no_such_plugin"):
         build_plugins(["no_such_plugin"])
 
 
 def test_unknown_parser_name_raises():
-    with pytest.raises(RuntimeError, match="IMPROV_PARSERS"):
+    with pytest.raises(RuntimeError, match="no_such_parser"):
         build_parsers(["no_such_parser"])
 
 
@@ -72,7 +87,7 @@ def test_plugin_order_is_preserved():
 
 # --- load_config -----------------------------------------------------------
 
-def test_duckdb_backend_requires_db_root(monkeypatch):
+def test_duckdb_backend_requires_db_root(monkeypatch, sets_file):
     monkeypatch.setenv("IMPROV_API_TOKEN", "t")
     with pytest.raises(RuntimeError, match="IMPROV_DB_ROOT"):
         load_config()
@@ -85,62 +100,75 @@ def test_unknown_backend_raises(monkeypatch):
         load_config()
 
 
-def test_loads_duckdb_config(monkeypatch, tmp_path):
+def test_loads_duckdb_config(monkeypatch, tmp_path, sets_file):
+    sets_file(
+        '[sets.ifcb]\n'
+        'plugins = ["geolocation", "sample_context"]\n'
+        'parsers = ["ifcb"]\n'
+        '[sets.archive]\n'
+        'partition_by = ["instrument"]\n'
+    )
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
     monkeypatch.setenv("IMPROV_DATABASE_URL", "sqlite:///:memory:")
     monkeypatch.setenv("IMPROV_API_TOKEN", "secret")
-    monkeypatch.setenv("IMPROV_PLUGINS", "geolocation,sample_context")
-    monkeypatch.setenv("IMPROV_PARSERS", "ifcb")
 
     config = load_config()
 
-    assert isinstance(config.db_config, DuckDBParquetConfig)
+    assert list(config.table_sets) == ["ifcb", "archive"]
+    ifcb = config.table_sets["ifcb"]
+    assert isinstance(ifcb.db_config, DuckDBParquetConfig)
+    assert ifcb.db_config.root == str(tmp_path / "store" / "ifcb")
+    assert ifcb.partition_by == ["instrument", "year", "month"]
+    assert [p.kind for p in ifcb.plugins] == ["geolocation", "sample_context"]
+    assert len(ifcb.parsers) == 1
+    archive = config.table_sets["archive"]
+    assert archive.partition_by == ["instrument"]
+    assert archive.plugins == [] and archive.parsers == []
     assert config.database_url == "sqlite:///:memory:"
     assert config.api_token == "secret"
-    assert [p.kind for p in config.plugins] == ["geolocation", "sample_context"]
-    assert len(config.parsers) == 1
     assert config.storage is None
 
 
-def test_backend_name_is_case_and_space_insensitive(monkeypatch, tmp_path):
+def test_table_sets_file_is_required(monkeypatch, tmp_path):
+    monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
+    with pytest.raises(RuntimeError, match="IMPROV_TABLE_SETS_FILE"):
+        load_config()
+
+
+def test_backend_name_is_case_and_space_insensitive(monkeypatch, tmp_path, sets_file):
     monkeypatch.setenv("IMPROV_DB_BACKEND", "  DuckDB ")
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
-    assert isinstance(load_config().db_config, DuckDBParquetConfig)
+    assert isinstance(load_config().table_sets["main"].db_config, DuckDBParquetConfig)
 
 
-def test_blank_plugin_list_yields_no_plugins(monkeypatch, tmp_path):
-    monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
-    monkeypatch.setenv("IMPROV_PLUGINS", " , ")
-    assert load_config().plugins == []
-
-
-def test_s3_use_ssl_and_threads_are_wired(monkeypatch):
-    monkeypatch.setenv("IMPROV_DB_ROOT", "s3://bucket/prefix")
+def test_s3_use_ssl_and_threads_are_wired(monkeypatch, sets_file):
+    monkeypatch.setenv("IMPROV_DB_ROOT", "s3://bucket/prefix/")
     monkeypatch.setenv("IMPROV_S3_ENDPOINT", "vast-s3.example:9000")
     monkeypatch.setenv("IMPROV_S3_USE_SSL", "false")
     monkeypatch.setenv("IMPROV_DUCKDB_THREADS", "4")
 
-    db_config = load_config().db_config
+    db_config = load_config().table_sets["main"].db_config
 
+    assert db_config.root == "s3://bucket/prefix/main"
     assert db_config.s3_use_ssl is False
     assert db_config.threads == 4
 
 
-def test_bad_boolean_raises(monkeypatch, tmp_path):
+def test_bad_boolean_raises(monkeypatch, tmp_path, sets_file):
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
     monkeypatch.setenv("IMPROV_S3_USE_SSL", "maybe")
     with pytest.raises(RuntimeError, match="IMPROV_S3_USE_SSL"):
         load_config()
 
 
-def test_bad_thread_count_raises(monkeypatch, tmp_path):
+def test_bad_thread_count_raises(monkeypatch, tmp_path, sets_file):
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
     monkeypatch.setenv("IMPROV_DUCKDB_THREADS", "lots")
     with pytest.raises(RuntimeError, match="IMPROV_DUCKDB_THREADS"):
         load_config()
 
 
-def test_vastdb_backend_reports_missing_var_by_name(monkeypatch):
+def test_vastdb_backend_reports_missing_var_by_name(monkeypatch, sets_file):
     """A missing VAST var must name itself, not surface as a bare KeyError."""
     pytest.importorskip("vastdb")
     monkeypatch.setenv("IMPROV_DB_BACKEND", "vastdb")
@@ -151,7 +179,7 @@ def test_vastdb_backend_reports_missing_var_by_name(monkeypatch):
 
 # --- object store selection ------------------------------------------------
 
-def test_storage_path_builds_hashdir_store(monkeypatch, tmp_path):
+def test_storage_path_builds_hashdir_store(monkeypatch, tmp_path, sets_file):
     from storage.fs import HashdirStore
 
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
@@ -159,7 +187,7 @@ def test_storage_path_builds_hashdir_store(monkeypatch, tmp_path):
     assert isinstance(load_config().storage, HashdirStore)
 
 
-def test_object_bucket_requires_endpoint(monkeypatch, tmp_path):
+def test_object_bucket_requires_endpoint(monkeypatch, tmp_path, sets_file):
     pytest.importorskip("boto3")
     monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path / "store"))
     monkeypatch.setenv("IMPROV_OBJECT_BUCKET", "images")
@@ -167,7 +195,7 @@ def test_object_bucket_requires_endpoint(monkeypatch, tmp_path):
         load_config()
 
 
-def test_object_bucket_builds_s3_store(monkeypatch, tmp_path):
+def test_object_bucket_builds_s3_store(monkeypatch, tmp_path, sets_file):
     pytest.importorskip("boto3")
     from improv.objectstore import S3ObjectStore
 
@@ -183,7 +211,7 @@ def test_object_bucket_builds_s3_store(monkeypatch, tmp_path):
     assert storage.bucket_name == "images"
 
 
-def test_s3_object_store_wins_over_storage_path(monkeypatch, tmp_path):
+def test_s3_object_store_wins_over_storage_path(monkeypatch, tmp_path, sets_file):
     pytest.importorskip("boto3")
     from improv.objectstore import S3ObjectStore
 
@@ -195,3 +223,99 @@ def test_s3_object_store_wins_over_storage_path(monkeypatch, tmp_path):
     monkeypatch.setenv("IMPROV_OBJECT_S3_SECRET_KEY", "sk")
 
     assert isinstance(load_config().storage, S3ObjectStore)
+
+
+# --- table sets file -------------------------------------------------------
+
+def _load(path):
+    return load_table_sets(path, backend="duckdb")
+
+
+def test_plugins_get_their_sets_partition_scheme(tmp_path, monkeypatch):
+    """Index tables must co-partition with the set's images (see store.tables)."""
+    monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path))
+    path = tmp_path / "s.toml"
+    path.write_text(
+        '[sets.archive]\npartition_by = ["instrument"]\n'
+        'plugins = ["geolocation", "sample_context", "machine_classification"]\n'
+    )
+    archive = _load(path)["archive"]
+    assert all(p.partition_by == ["instrument"] for p in archive.plugins)
+
+
+def test_plugin_instances_are_not_shared_between_sets(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path))
+    path = tmp_path / "s.toml"
+    path.write_text(
+        '[sets.a]\nplugins = ["geolocation"]\n'
+        '[sets.b]\npartition_by = []\nplugins = ["geolocation"]\n'
+    )
+    sets = _load(path)
+    assert sets["a"].plugins[0] is not sets["b"].plugins[0]
+    assert sets["a"].plugins[0].partition_by == ["instrument", "year", "month"]
+    assert sets["b"].plugins[0].partition_by == []
+
+
+def test_explicit_duckdb_root_and_object_prefix(tmp_path):
+    path = tmp_path / "s.toml"
+    path.write_text(
+        f'[sets.ifcb]\nduckdb_root = "{tmp_path / "x"}"\nobject_prefix = "ifcb/"\n'
+    )
+    ifcb = _load(path)["ifcb"]  # IMPROV_DB_ROOT not needed when duckdb_root is set
+    assert ifcb.db_config.root == str(tmp_path / "x")
+    assert ifcb.object_prefix == "ifcb/"
+
+
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        ('[sets.main]\npartition_by = ["site"]\n', "Unknown partition key"),
+        ('[sets.main]\npartition_by = ["year", "year"]\n', "Duplicate partition key"),
+        ('[sets.main]\npartition_by = "instrument"\n', "list of strings"),
+        ('[sets.main]\nplugin = ["geolocation"]\n', "Unknown key"),
+        ('[sets.main]\nplugins = ["nope"]\n', "table set 'main' plugins"),
+        ('[sets.Main]\n', "Invalid table set"),
+        ('[sets.main-1]\n', "Invalid table set"),
+        ('[other]\nx = 1\n', "Unknown top-level"),
+        ('', "No table sets declared"),
+        ('[sets.main\n', "Invalid TOML"),
+        ('[sets.main]\nobject_prefix = 3\n', "object_prefix"),
+    ],
+)
+def test_invalid_table_sets_file_raises(tmp_path, monkeypatch, text, match):
+    monkeypatch.setenv("IMPROV_DB_ROOT", str(tmp_path))
+    path = tmp_path / "s.toml"
+    path.write_text(text)
+    with pytest.raises(RuntimeError, match=match):
+        _load(path)
+
+
+def test_two_sets_sharing_a_root_are_rejected(tmp_path):
+    path = tmp_path / "s.toml"
+    path.write_text(
+        f'[sets.a]\nduckdb_root = "{tmp_path}"\n[sets.b]\nduckdb_root = "{tmp_path}/"\n'
+    )
+    with pytest.raises(RuntimeError, match="both use"):
+        _load(path)
+
+
+def test_missing_table_sets_file_raises(tmp_path):
+    with pytest.raises(RuntimeError, match="not found"):
+        _load(tmp_path / "nope.toml")
+
+
+def test_vastdb_schema_defaults_to_set_name(monkeypatch, tmp_path):
+    pytest.importorskip("vastdb")
+    for var in ("ENDPOINT", "ACCESS_KEY", "SECRET_KEY", "BUCKET"):
+        monkeypatch.setenv(f"IMPROV_VASTDB_{var}", "x")
+    path = tmp_path / "s.toml"
+    path.write_text('[sets.ifcb]\n[sets.stingray]\nvastdb_schema = "improv_stingray"\n')
+    sets = load_table_sets(path, backend="vastdb")
+    assert sets["ifcb"].db_config.schema == "ifcb"
+    assert sets["stingray"].db_config.schema == "improv_stingray"
+
+
+def test_table_sets_path_that_is_a_directory_raises(tmp_path):
+    """Docker turns a missing bind-mount source into a directory."""
+    with pytest.raises(RuntimeError, match="Cannot read table sets file"):
+        _load(tmp_path)

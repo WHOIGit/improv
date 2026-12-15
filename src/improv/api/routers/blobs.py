@@ -1,21 +1,21 @@
-"""Blob retrieval endpoint."""
+"""Blob retrieval endpoint, scoped to one table set."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from improv.api.deps import get_service
+from improv.api.deps import get_set_service
 from improv.service import ImageService
 
-router = APIRouter(prefix="/images", tags=["blobs"])
+router = APIRouter(prefix="/sets/{set_name}/images", tags=["blobs"])
 
 
 @router.get("/{image_id}/blob")
 def get_blob(
     image_id: str,
     instrument: str | None = None,
-    service: ImageService = Depends(get_service),
+    service: ImageService = Depends(get_set_service),
 ) -> Response:
     """Return the binary blob (segmentation mask) for an image.
 
