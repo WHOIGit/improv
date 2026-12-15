@@ -259,7 +259,7 @@ def test_plugin_instances_are_not_shared_between_sets(tmp_path, monkeypatch):
 def test_explicit_duckdb_root_and_object_prefix(tmp_path):
     path = tmp_path / "s.toml"
     path.write_text(
-        f'[sets.ifcb]\nduckdb_root = "{tmp_path / 'x'}"\nobject_prefix = "ifcb/"\n'
+        f'[sets.ifcb]\nduckdb_root = "{tmp_path / "x"}"\nobject_prefix = "ifcb/"\n'
     )
     ifcb = _load(path)["ifcb"]  # IMPROV_DB_ROOT not needed when duckdb_root is set
     assert ifcb.db_config.root == str(tmp_path / "x")
