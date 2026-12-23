@@ -312,8 +312,8 @@ vastdb = [
 
 [[package]]
 name = "amplify-storage-utils"
-version = "1.7.0"
-source = { git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.7.0#ae0d33d7921e1519518d15a19f1d7967b144e68e" }
+version = "1.8.0"
+source = { git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.8.0#cfa5d6f12c301bf72302522f920c2cca6817318a" }
 dependencies = [
     { name = "aiofiles" },
     { name = "aiosqlite" },
@@ -910,8 +910,8 @@ requires-dist = [
     { name = "alembic", marker = "extra == 'service'" },
     { name = "amplify-db-utils", git = "https://github.com/WHOIGit/amplify-db-utils.git?rev=v0.2.0" },
     { name = "amplify-db-utils", extras = ["vastdb"], marker = "extra == 'vastdb'", git = "https://github.com/WHOIGit/amplify-db-utils.git?rev=v0.2.0" },
-    { name = "amplify-storage-utils", git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.7.0" },
-    { name = "amplify-storage-utils", extras = ["s3"], marker = "extra == 'service'", git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.7.0" },
+    { name = "amplify-storage-utils", git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.8.0" },
+    { name = "amplify-storage-utils", extras = ["s3"], marker = "extra == 'service'", git = "https://github.com/WHOIGit/amplify-storage-utils.git?rev=v1.8.0" },
     { name = "click", marker = "extra == 'service'" },
     { name = "fastapi", marker = "extra == 'service'" },
     { name = "httpx" },
