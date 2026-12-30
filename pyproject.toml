@@ -9,7 +9,7 @@ description = "Image provenance substrate for scientific imaging instruments"
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.0",
-    "pyarrow>=14.0",
+    "pyarrow>=26.0.1",
     "rfc8785>=0.1",
     "httpx",
     "amplify-db-utils @ git+https://github.com/WHOIGit/amplify-db-utils.git@v0.2.0",
